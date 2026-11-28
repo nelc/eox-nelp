@@ -15,7 +15,7 @@
   "license": "ISC",
   "homepage": "https://bitbucket.org/edunext/eox-nelp#readme",
   "dependencies": {
-    "@edunext/frontend-essentials": "^4.7.0",
+    "@edunext/frontend-essentials": "github:nelc/frontend-essentials#91a1d005ecdf3e51ee139aa78a99015f568f5a83",
     "@edx/brand": "github:nelc/brand-openedx#open-release/redwood.nelp",
     "@edx/frontend-platform": "npm:@edunext/frontend-platform@^7.1.2-alpha-nelc.1",
     "@openedx/paragon": "23.0.0-alpha.1",
