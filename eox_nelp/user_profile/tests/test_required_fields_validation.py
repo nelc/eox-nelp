@@ -303,6 +303,28 @@ class ValidateExtendedProfileFieldsTestCase(TestCase):
 
         self.assertEqual(result, {"sport": ["Empty field"], "hobby": ["Empty field"]})
 
+    def test_value_in_profile_column(self):
+        """
+        Test a required field the profile model has its own column for.
+
+        Expected behavior:
+            - A field with no value in the meta is valid when the profile column of that name has text.
+            - The meta value is used when both exist.
+            - A profile attribute that is not text does not count as a value.
+        """
+        user = self.get_user({"hobby": "reading"})
+        user.profile.sport = "tennis"
+        user.profile.hobby = ""
+        config = {
+            "extended_profile_fields": ["sport", "hobby", "get_meta"],
+            "REGISTRATION_EXTRA_FIELDS": {"sport": "required", "hobby": "required", "get_meta": "required"},
+        }
+
+        with patch_tenant_config(config):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {"sport": [], "hobby": [], "get_meta": ["Empty field"]})
+
 
 class GetExtendedProfileFieldDefinitionsTestCase(TestCase):
     """Test case for get_extended_profile_field_definitions function."""
