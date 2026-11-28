@@ -58,6 +58,7 @@ Object.entries(entries).forEach((entry) => {
     }),
     new HtmlWebpackPlugin({
       inject: true,
+      hash: true, // version the asset URLs: the CDN caches /static/<app>/js/<app>.js for a month
       minify: false,
       publicPath: `/static/${key}/`,
       template: path.resolve(process.cwd(), value['template']),
