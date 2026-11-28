@@ -14,6 +14,7 @@ from opaque_keys.edx.django.models import CourseKeyField
 
 from eox_nelp.edxapp_wrapper.student import CourseAccessRole
 from eox_nelp.edxapp_wrapper.user_api import accounts, errors
+from eox_nelp.user_profile.required_fields_validation import get_tenant_setting
 from eox_nelp.utils import normalize_national_id, save_extrainfo
 from eox_nelp.validators import validate_phone
 
@@ -42,7 +43,8 @@ def update_account(user, data):
 
     This function:
     - Optionally validates the phone number format if the setting USER_PROFILE_API_VALIDATE_PHONE_NUMBER is True.
-    - Calls update_account_settings to update supported fields.
+    - Calls update_account_settings to update supported fields, the tenant custom registration fields
+      are sent as extended_profile (see route_extended_profile_fields).
     - Manually updates additional fields (e.g., first_name, last_name) defined in EXTRA_ACCOUNT_USER_FIELDS
       that are not handled by the standard serializers.
 
@@ -51,7 +53,7 @@ def update_account(user, data):
         data (dict): Dictionary containing the fields and values to be updated.
 
     Raises:
-        AccountValidationError: If phone number validation fails.
+        AccountValidationError: If phone number or extended profile option validation fails.
     """
     validate_phone_number = getattr(settings, 'USER_PROFILE_API_VALIDATE_PHONE_NUMBER', False)
     phone_number = data.get("phone_number")
@@ -59,7 +61,7 @@ def update_account(user, data):
     if validate_phone_number and phone_number and not validate_phone(phone_number):
         raise errors.AccountValidationError({"phone_number": [_("Invalid phone number")]})
 
-    accounts.api.update_account_settings(user, data)
+    accounts.api.update_account_settings(user, route_extended_profile_fields(data))
 
     # This extra code block is required since the method update_account_settings just
     # allows to update fields defined in the AccountUserSerializer and the AccountLegacyProfileSerializer
@@ -71,6 +73,54 @@ def update_account(user, data):
         if (value := data.get(field)) and hasattr(user, field):
             setattr(user, field, value)
             user.save()
+
+
+def route_extended_profile_fields(data):
+    """
+    Moves the keys of a flat update that are the current tenant's extended profile fields into the
+    `extended_profile` list update_account_settings expects, so they are saved in the profile meta.
+
+    A field with EXTRA_FIELD_OPTIONS (a dropdown) only takes one of its options, compared ignoring case and
+    saved lower-cased as the registration form saves it; an empty value is passed through unchecked.
+
+    Args:
+        data (dict): The flat update.
+
+    Returns:
+        dict: The update for update_account_settings; `data` itself when it has no extended profile field.
+
+    Raises:
+        AccountValidationError: If a value is not one of its field's options.
+    """
+    extended_profile_fields = get_tenant_setting("extended_profile_fields", list)
+    extended_data = {field: data[field] for field in extended_profile_fields if field in data}
+
+    if not extended_data:
+        return data
+
+    field_options = get_tenant_setting("EXTRA_FIELD_OPTIONS", dict)
+    field_errors = {}
+    extended_profile = []
+
+    for field, value in extended_data.items():
+        options = field_options.get(field)
+
+        if options is not None and value:
+            value = str(value).lower()
+
+            if value not in [str(option).lower() for option in options]:
+                field_errors[field] = [_("Invalid option")]
+                continue
+
+        extended_profile.append({"field_name": field, "field_value": value})
+
+    if field_errors:
+        raise errors.AccountValidationError(field_errors)
+
+    update = {key: value for key, value in data.items() if key not in extended_data}
+    update["extended_profile"] = extended_profile
+
+    return update
 
 
 def update_extrainfo(user, data):

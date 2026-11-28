@@ -12,6 +12,8 @@ Test Classes:
     - ValidateAccountFieldsTestCase: Tests validate_account_fields function.
     - ValidateProfileFieldsTestCase: Tests validate_profile_fields function.
     - ValidateExtraInfoFieldsTestCase: Tests validate_extra_info_fields function.
+    - ValidateExtendedProfileFieldsTestCase: Tests validate_extended_profile_fields function.
+    - GetExtendedProfileFieldDefinitionsTestCase: Tests get_extended_profile_field_definitions function.
     - ValidateUserFieldsTestCase: Tests validate_user_fields function.
     - ValidateFieldTestCase: Tests validate_field function.
     - ValidateDependentFieldTestCase : Tests validate_dependent_field function.
@@ -24,8 +26,10 @@ from django.test import TestCase, override_settings
 
 from eox_nelp.user_profile import required_fields_validation
 from eox_nelp.user_profile.required_fields_validation import (
+    get_extended_profile_field_definitions,
     validate_account_fields,
     validate_dependent_field,
+    validate_extended_profile_fields,
     validate_extra_info_fields,
     validate_field,
     validate_profile_fields,
@@ -34,6 +38,21 @@ from eox_nelp.user_profile.required_fields_validation import (
 )
 
 User = get_user_model()
+
+TENANT_CONFIG = {
+    "extended_profile_fields": ["sport", "hobby", "movie", "pet"],
+    "REGISTRATION_EXTRA_FIELDS": {"sport": "required", "hobby": "required", "movie": "optional", "city": "required"},
+    "EXTRA_FIELD_OPTIONS": {"sport": ["Soccer", "Tennis"], "movie": ["Karate kid"]},
+    "extended_profile_fields_translations": {"ar": {"sport": "رياضة", "hobby": "هواية"}, "en": {"sport": "Sport"}},
+}
+
+
+def patch_tenant_config(config):
+    """Patch the site configuration helpers so get_value answers from the given dict."""
+    return patch(
+        "eox_nelp.user_profile.required_fields_validation.configuration_helpers.get_value",
+        side_effect=lambda name, default=None: config.get(name, default),
+    )
 
 
 class ValidateRequiredUserFieldsTestCase(TestCase):
@@ -75,6 +94,7 @@ class ValidateRequiredUserFieldsTestCase(TestCase):
                 "account": {"username": ["max_length exceeded"]},
                 "profile": {"first_name": ["invalid char_type"]},
                 "extra_info": {},
+                "extended_profile": {},
             }
         )
 
@@ -180,6 +200,146 @@ class ValidateExtraInfoFieldsTestCase(TestCase):
 
         mock_validate_user_fields.assert_not_called()
         self.assertEqual(result, expected_result)
+
+
+class ValidateExtendedProfileFieldsTestCase(TestCase):
+    """Test case for validate_extended_profile_fields function."""
+
+    def get_user(self, meta):
+        """Return a user whose profile meta is the given dict."""
+        user = User.objects.create(username="testuser")
+        user.profile = type("ProfileMock", (), {"get_meta": lambda self: meta})()
+
+        return user
+
+    def test_tenant_without_extended_profile_fields(self):
+        """
+        Test a tenant that has no custom registration fields.
+
+        Expected behavior:
+            - The function returns an empty dictionary.
+        """
+        user = self.get_user({"sport": "soccer"})
+
+        with patch_tenant_config({}):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {})
+
+    def test_invalid_tenant_configuration(self):
+        """
+        Test that settings of an unexpected type are ignored.
+
+        Expected behavior:
+            - The function returns an empty dictionary.
+        """
+        user = self.get_user({})
+
+        with patch_tenant_config({"extended_profile_fields": "sport", "REGISTRATION_EXTRA_FIELDS": ["sport"]}):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {})
+
+    def test_valid_values(self):
+        """
+        Test that stored values are valid, options are compared case-insensitively.
+
+        Expected behavior:
+            - Only the fields that are extended profile fields and required are returned.
+            - Every returned field has no errors.
+        """
+        user = self.get_user({"sport": "soccer", "hobby": "Reading"})
+
+        with patch_tenant_config(TENANT_CONFIG):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {"sport": [], "hobby": []})
+
+    def test_empty_and_invalid_values(self):
+        """
+        Test missing values and values out of the options.
+
+        Expected behavior:
+            - A missing or empty value is reported as empty field.
+            - A value that is not one of the options is reported.
+        """
+        user = self.get_user({"sport": "chess", "hobby": ""})
+
+        with patch_tenant_config(TENANT_CONFIG):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(
+            result,
+            {"sport": ["chess is not a valid option from ['Soccer', 'Tennis']"], "hobby": ["Empty field"]},
+        )
+
+    @override_settings(REGISTRATION_EXTRA_FIELDS={"pet": "required"})
+    def test_registration_extra_fields_fallback(self):
+        """
+        Test that REGISTRATION_EXTRA_FIELDS falls back to the setting when the tenant doesn't define it,
+        like the stock registration form.
+
+        Expected behavior:
+            - The field marked required by the setting is returned.
+        """
+        user = self.get_user({})
+
+        with patch_tenant_config({"extended_profile_fields": ["sport", "pet"]}):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {"pet": ["Empty field"]})
+
+    def test_user_without_profile(self):
+        """
+        Test that a user without profile doesn't break the validation.
+
+        Expected behavior:
+            - Every required field is reported as empty field.
+        """
+        user = User.objects.create(username="testuser")
+
+        with patch_tenant_config(TENANT_CONFIG):
+            result = validate_extended_profile_fields(user)
+
+        self.assertEqual(result, {"sport": ["Empty field"], "hobby": ["Empty field"]})
+
+
+class GetExtendedProfileFieldDefinitionsTestCase(TestCase):
+    """Test case for get_extended_profile_field_definitions function."""
+
+    def test_field_definitions(self):
+        """
+        Test the definitions of a field with options and a free text field.
+
+        Expected behavior:
+            - Labels come from the translations and fall back to the field name.
+            - Options carry the lower-cased value and the original label, None for free text.
+        """
+        with patch_tenant_config(TENANT_CONFIG):
+            result = get_extended_profile_field_definitions(["sport", "hobby"])
+
+        self.assertEqual(
+            result,
+            {
+                "sport": {
+                    "label": {"ar": "رياضة", "en": "Sport"},
+                    "options": [{"value": "soccer", "label": "Soccer"}, {"value": "tennis", "label": "Tennis"}],
+                },
+                "hobby": {"label": {"ar": "هواية", "en": "hobby"}, "options": None},
+            },
+        )
+
+    def test_no_fields(self):
+        """
+        Test that no fields produce no definitions.
+
+        Expected behavior:
+            - The function returns an empty dictionary.
+        """
+        with patch_tenant_config(TENANT_CONFIG):
+            result = get_extended_profile_field_definitions({})
+
+        self.assertEqual(result, {})
 
 
 class ValidateUserFieldsTestCase(TestCase):
