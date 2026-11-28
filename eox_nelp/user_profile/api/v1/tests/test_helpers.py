@@ -5,6 +5,7 @@ Test Cases:
     - HoldsInstitutionRoleTestCase: Tests for holds_institution_role.
     - HoldsLockedSocialLinkTestCase: Tests for holds_locked_social_link.
     - CheckNationalIdLockTestCase: Tests for check_national_id_lock.
+    - RouteExtendedProfileFieldsTestCase: Tests for route_extended_profile_fields.
 """
 from unittest.mock import patch
 
@@ -19,7 +20,9 @@ from eox_nelp.user_profile.api.v1.helpers import (
     check_national_id_lock,
     holds_institution_role,
     holds_locked_social_link,
+    route_extended_profile_fields,
 )
+from eox_nelp.user_profile.tests.test_required_fields_validation import TENANT_CONFIG, patch_tenant_config
 
 User = get_user_model()
 
@@ -146,3 +149,70 @@ class CheckNationalIdLockTestCase(TestCase):
             - No error is raised.
         """
         check_national_id_lock(self.user, {"arabic_first_name": "أناكين"})
+
+
+class RouteExtendedProfileFieldsTestCase(TestCase):
+    """Test case for route_extended_profile_fields."""
+
+    def test_no_extended_profile_field(self):
+        """
+        Test that an update without extended profile fields is returned as it is.
+
+        Expected behavior:
+            - The same data object is returned.
+        """
+        data = {"phone_number": "+573219990000", "city": "Riyadh"}
+
+        with patch_tenant_config(TENANT_CONFIG):
+            self.assertIs(route_extended_profile_fields(data), data)
+
+    def test_tenant_without_extended_profile_fields(self):
+        """
+        Test that a key is only routed when the current tenant lists it.
+
+        Expected behavior:
+            - The same data object is returned.
+        """
+        data = {"sport": "soccer"}
+
+        with patch_tenant_config({"extended_profile_fields": "sport"}):
+            self.assertIs(route_extended_profile_fields(data), data)
+
+    def test_routed_fields(self):
+        """
+        Test that extended profile fields move into extended_profile.
+
+        Expected behavior:
+            - Options are matched ignoring case and stored lower-cased; free text keeps its case.
+            - An empty dropdown value is passed through unchecked.
+            - Other keys stay at the top level.
+        """
+        data = {"sport": "SOCCER", "hobby": "Reading", "movie": "", "phone_number": "+573219990000"}
+
+        with patch_tenant_config(TENANT_CONFIG):
+            result = route_extended_profile_fields(data)
+
+        self.assertEqual(
+            result,
+            {
+                "phone_number": "+573219990000",
+                "extended_profile": [
+                    {"field_name": "sport", "field_value": "soccer"},
+                    {"field_name": "hobby", "field_value": "Reading"},
+                    {"field_name": "movie", "field_value": ""},
+                ],
+            },
+        )
+
+    def test_invalid_options(self):
+        """
+        Test that every value out of its options is reported.
+
+        Expected behavior:
+            - AccountValidationError with one error per invalid field.
+        """
+        with patch_tenant_config(TENANT_CONFIG):
+            with self.assertRaises(errors.AccountValidationError) as context:
+                route_extended_profile_fields({"sport": "chess", "movie": "Matrix", "hobby": "Reading"})
+
+        self.assertEqual(context.exception.field_errors, {"sport": ["Invalid option"], "movie": ["Invalid option"]})

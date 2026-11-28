@@ -102,9 +102,11 @@ import logging
 from custom_reg_form.models import ExtraInfo
 from django.conf import settings
 
+from eox_nelp.edxapp_wrapper.site_configuration import configuration_helpers
 from eox_nelp.validators import validate_char_type, validate_format, validate_max_length, validate_optional_values
 
 logger = logging.getLogger(__name__)
+EXTENDED_PROFILE_LABEL_LANGUAGES = ("ar", "en")
 
 
 def validate_required_user_fields(user):
@@ -119,8 +121,10 @@ def validate_required_user_fields(user):
         user (User): The user instance to validate.
 
     Returns:
-        dict: A dictionary containing invalid fields categorized by "account", "profile", and "extra_info".
-              Each field will have an empty list if valid, or a list of error messages if invalid.
+        dict: A dictionary containing invalid fields categorized by "account", "profile", "extra_info" and
+              "extended_profile" (the current tenant's required extended profile fields, see
+              validate_extended_profile_fields). Each field will have an empty list if valid, or a list of
+              error messages if invalid.
 
     Example:
         Given the following REQUIRED_USER_FIELDS setting:
@@ -145,7 +149,8 @@ def validate_required_user_fields(user):
         {
             "account": {"first_name": ["An error"], "last_name": []},
             "profile": {"city": [], "country": [], "phone_number": ["Empty field"], "mailing_address": []},
-            "extra_info": {"arabic_name": [], "arabic_first_name": [], "arabic_last_name": []}
+            "extra_info": {"arabic_name": [], "arabic_first_name": [], "arabic_last_name": []},
+            "extended_profile": {"sector": ["Empty field"]}
         }
     """
     required_fields_config = getattr(settings, "REQUIRED_USER_FIELDS", {})
@@ -158,7 +163,120 @@ def validate_required_user_fields(user):
         "account": validate_account_fields(user, account_fields),
         "profile": validate_profile_fields(user, profile_fields),
         "extra_info": validate_extra_info_fields(user, extra_info_fields),
+        "extended_profile": validate_extended_profile_fields(user),
     }
+
+
+def get_tenant_setting(name, expected_type):
+    """
+    Returns a setting of the current tenant, or an empty `expected_type` when it is missing or of another type,
+    so a hand-edited tenant configuration cannot break the profile pop-up.
+
+    Args:
+        name (str): The tenant setting name.
+        expected_type (type): The type the setting must have, e.g. list or dict.
+
+    Returns:
+        The setting value, or `expected_type()`.
+    """
+    value = configuration_helpers.get_value(name)
+
+    return value if isinstance(value, expected_type) else expected_type()
+
+
+def get_required_extended_profile_fields():
+    """
+    Returns the current tenant's extended profile fields that its registration form marks as required.
+
+    A field counts when it is listed in the `extended_profile_fields` tenant setting and REGISTRATION_EXTRA_FIELDS
+    sets it to "required". Like the stock registration form, the tenant REGISTRATION_EXTRA_FIELDS falls back to the
+    REGISTRATION_EXTRA_FIELDS setting when the tenant does not define it.
+
+    Returns:
+        list: The names of the required extended profile fields, in `extended_profile_fields` order.
+    """
+    extended_profile_fields = get_tenant_setting("extended_profile_fields", list)
+    registration_extra_fields = (
+        get_tenant_setting("REGISTRATION_EXTRA_FIELDS", dict) or getattr(settings, "REGISTRATION_EXTRA_FIELDS", {})
+    )
+
+    return [field for field in extended_profile_fields if registration_extra_fields.get(field) == "required"]
+
+
+def validate_extended_profile_fields(user):
+    """
+    Validates the current tenant's required extended profile fields, stored in the user profile meta.
+
+    A field is invalid when its stored value is empty, or when the field has EXTRA_FIELD_OPTIONS (a dropdown) and
+    the stored value is not one of them. The comparison ignores case, since Open edX stores the lower-cased option.
+
+    Args:
+        user (User): The user instance.
+
+    Returns:
+        dict: A dictionary with the required extended profile fields and their errors, empty when the tenant has
+              no such fields.
+    """
+    profile = getattr(user, "profile", None)
+    meta = profile.get_meta() if profile else {}
+    field_options = get_tenant_setting("EXTRA_FIELD_OPTIONS", dict)
+
+    return {
+        field: validate_extended_profile_value(meta.get(field), field_options.get(field))
+        for field in get_required_extended_profile_fields()
+    }
+
+
+def validate_extended_profile_value(value, options):
+    """
+    Validates one extended profile value.
+
+    Args:
+        value (str): The stored value.
+        options (list): The allowed options of the field, or None when the field is free text.
+
+    Returns:
+        list: A list of validation error messages. Empty if valid.
+    """
+    if not str(value or "").strip():
+        return ["Empty field"]
+
+    if options is not None and str(value).lower() not in [str(option).lower() for option in options]:
+        return [f"{value} is not a valid option from {options}"]
+
+    return []
+
+
+def get_extended_profile_field_definitions(fields):
+    """
+    Describes extended profile fields so a client can render them: a label per language and the dropdown options.
+
+    The label comes from the `extended_profile_fields_translations` tenant setting and falls back to the field
+    name. Each option value is lower-cased, as Open edX stores it, while its label keeps the configured text.
+
+    Args:
+        fields (iterable): The extended profile field names.
+
+    Returns:
+        dict: {field: {"label": {"ar": str, "en": str}, "options": [{"value": str, "label": str}] or None}}
+    """
+    translations = get_tenant_setting("extended_profile_fields_translations", dict)
+    field_options = get_tenant_setting("EXTRA_FIELD_OPTIONS", dict)
+    definitions = {}
+
+    for field in fields:
+        options = field_options.get(field)
+        definitions[field] = {
+            "label": {
+                language: translations.get(language, {}).get(field, field)
+                for language in EXTENDED_PROFILE_LABEL_LANGUAGES
+            },
+            "options": None if options is None else [
+                {"value": str(option).lower(), "label": option} for option in options
+            ],
+        }
+
+    return definitions
 
 
 def validate_account_fields(user, account_fields):

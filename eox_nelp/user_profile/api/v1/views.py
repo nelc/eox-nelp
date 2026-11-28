@@ -23,7 +23,10 @@ from eox_nelp.edxapp_wrapper.user_api import errors
 from eox_nelp.one_time_password.view_decorators import validate_otp
 from eox_nelp.pearson_vue_engine.tasks import real_time_import_task_v2
 from eox_nelp.user_profile.api.v1.helpers import update_account, update_extrainfo
-from eox_nelp.user_profile.required_fields_validation import validate_required_user_fields
+from eox_nelp.user_profile.required_fields_validation import (
+    get_extended_profile_field_definitions,
+    validate_required_user_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +47,11 @@ def update_user_data(request):
     ``` json
     {
         "phone_number": 3213123123,
+        "sector": "public",
         "one_time_password": "234fasds"
     }
     ```
+    Keys listed in the tenant's `extended_profile_fields` (e.g. "sector") are saved in the extended profile.
     **POST Response Values**
     ``` json
     {
@@ -110,10 +115,25 @@ def get_validated_user_fields(request):
             "arabic_name": [],
             "arabic_first_name": [],
             "arabic_last_name": []
+        },
+        "extended_profile": {
+            "sector": ["Empty field"]
+        },
+        "field_definitions": {
+            "sector": {
+                "label": {"ar": "القطاع", "en": "Sector"},
+                "options": [{"value": "public", "label": "Public"}, {"value": "private", "label": "Private"}]
+            }
         }
     }
     ```
+
+    `extended_profile` holds the current tenant's required extended profile fields, and `field_definitions`
+    describes them (label per language, dropdown options or null for free text).
     """
     validated_fields = validate_required_user_fields(request.user)
+    validated_fields["field_definitions"] = get_extended_profile_field_definitions(
+        validated_fields["extended_profile"],
+    )
 
     return Response(validated_fields, status=status.HTTP_200_OK)

@@ -19,6 +19,7 @@ from rest_framework.test import APITestCase
 
 from eox_nelp.edxapp_wrapper.user_api import accounts, errors
 from eox_nelp.tests.mixins import POSTAuthenticatedTestMixin
+from eox_nelp.user_profile.tests.test_required_fields_validation import TENANT_CONFIG, patch_tenant_config
 
 User = get_user_model()
 
@@ -201,6 +202,52 @@ class UpdateUserDataTestCase(POSTAuthenticatedTestMixin, APITestCase):
         cdd_task_mock.delay.assert_called_with(user_id=self.user.id, action_name="cdd")
 
     @override_settings(ENABLE_OTP_VALIDATION=False)
+    def test_update_extended_profile_fields(self):
+        """
+        Test that the tenant custom registration fields are sent as extended_profile.
+
+        Expected behavior:
+            - Status code 200.
+            - The extended profile keys are not sent as top level account fields.
+            - A value of a field with options is stored lower-cased.
+        """
+        payload = {"phone_number": "+573219990000", "sport": "Tennis", "hobby": "Reading"}
+
+        with patch_tenant_config(TENANT_CONFIG):
+            response = self.client.post(reverse(self.reverse_viewname), payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        accounts.api.update_account_settings.assert_called_once_with(
+            self.user,
+            {
+                "phone_number": "+573219990000",
+                "extended_profile": [
+                    {"field_name": "sport", "field_value": "tennis"},
+                    {"field_name": "hobby", "field_value": "Reading"},
+                ],
+            },
+        )
+
+    @override_settings(ENABLE_OTP_VALIDATION=False)
+    def test_invalid_extended_profile_option(self):
+        """
+        Test that a bad request is returned when a value is not one of the field options.
+
+        Expected behavior:
+            - Check the response contains fields_errors.
+            - Status code 400.
+            - Check that update_account_settings method is not called.
+        """
+        payload = {"sport": "chess", "hobby": "Reading"}
+
+        with patch_tenant_config(TENANT_CONFIG):
+            response = self.client.post(reverse(self.reverse_viewname), payload, format="json")
+
+        self.assertDictEqual(response.json(), {"field_errors": {"sport": ["Invalid option"]}})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        accounts.api.update_account_settings.assert_not_called()
+
+    @override_settings(ENABLE_OTP_VALIDATION=False)
     def test_invalid_phone_number(self):
         """
         Test that a bad request is returned when an invalid phone number is provided.
@@ -355,6 +402,7 @@ class GetValidatedUserFieldsTestCase(APITestCase):
             "account": {"first_name": [], "last_name": []},
             "profile": {"city": [], "country": [], "phone_number": ["Empty field"], "mailing_address": []},
             "extra_info": {"arabic_name": [], "arabic_first_name": [], "arabic_last_name": []},
+            "extended_profile": {},
         }
         mock_validate_required_user_fields.return_value = expected_response
         url_endpoint = reverse(self.reverse_viewname)
@@ -362,5 +410,32 @@ class GetValidatedUserFieldsTestCase(APITestCase):
         response = self.client.get(url_endpoint)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertDictEqual(response.json(), expected_response)
+        self.assertDictEqual(response.json(), {**expected_response, "field_definitions": {}})
         mock_validate_required_user_fields.assert_called_once_with(self.user)
+
+    def test_get_extended_profile_fields(self):
+        """
+        Test that the view returns the tenant custom registration fields with their definitions.
+
+        Expected behavior:
+            - Status code 200.
+            - The extended_profile category has the required fields of the tenant.
+            - field_definitions describes the fields of the extended_profile category.
+        """
+        self.user.profile = type("ProfileMock", (), {"get_meta": lambda self: {"sport": "TENNIS"}})()
+
+        with patch_tenant_config(TENANT_CONFIG):
+            response = self.client.get(reverse(self.reverse_viewname))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertDictEqual(response.json()["extended_profile"], {"sport": [], "hobby": ["Empty field"]})
+        self.assertDictEqual(
+            response.json()["field_definitions"],
+            {
+                "sport": {
+                    "label": {"ar": "رياضة", "en": "Sport"},
+                    "options": [{"value": "soccer", "label": "Soccer"}, {"value": "tennis", "label": "Tennis"}],
+                },
+                "hobby": {"label": {"ar": "هواية", "en": "hobby"}, "options": None},
+            },
+        )
