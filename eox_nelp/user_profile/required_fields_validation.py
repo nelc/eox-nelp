@@ -222,9 +222,36 @@ def validate_extended_profile_fields(user):
     field_options = get_tenant_setting("EXTRA_FIELD_OPTIONS", dict)
 
     return {
-        field: validate_extended_profile_value(meta.get(field), field_options.get(field))
+        field: validate_extended_profile_value(
+            get_stored_extended_profile_value(profile, meta, field), field_options.get(field),
+        )
         for field in get_required_extended_profile_fields()
     }
+
+
+def get_stored_extended_profile_value(profile, meta, field):
+    """
+    Returns the stored value of an extended profile field.
+
+    A tenant can list a field the profile model has its own column for, such as `phone_number`. Registration saves
+    that one in the column, so the column counts when the profile meta has no value for the field.
+
+    Args:
+        profile (UserProfile): The user profile, or None.
+        meta (dict): The profile meta.
+        field (str): The field name.
+
+    Returns:
+        The value in the profile meta, else the text of the profile column of that name, else None.
+    """
+    value = meta.get(field)
+
+    if value:
+        return value
+
+    column_value = getattr(profile, field, None)
+
+    return column_value if isinstance(column_value, str) else None
 
 
 def validate_extended_profile_value(value, options):
