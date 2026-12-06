@@ -221,12 +221,16 @@ def disconnect_update_last_login_signal():
     automatic updates to the user's last login timestamp upon authentication. This is necessary
     to maintain accurate tracking of user activity without interference from default signal behavior.
     https://github.com/django/django/blob/86cea4145dcd870231ea81f3cfe78fcbe02dbae4/django/contrib/auth/apps.py#L32
+    A throttled receiver then takes its place: see `eox_nelp.last_login`.
     """
     # pylint: disable=import-outside-toplevel
     from django.conf import settings
     from django.contrib.auth.signals import user_logged_in
+
+    from eox_nelp.last_login import connect_throttled_last_login
     if getattr(settings, "DISABLE_UPDATE_LAST_LOGIN_SIGNAL", False):
         user_logged_in.disconnect(dispatch_uid="update_last_login")
+        connect_throttled_last_login()
 
 
 def take_over_core_enrollment_route():
