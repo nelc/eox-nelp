@@ -15,10 +15,11 @@ Functions:
     mt_course_passed_handler: Updates mt training stage based on COURSE_GRADE_NOW_PASSED signal.
     mt_course_failed_handler: Updates mt training stage based on COURSE_GRADE_NOW_FAILED signal.
     lti_ags_score_completion_handler: Marks an LTI block complete when the tool reports the activity Completed.
+    activate_trusted_sso_registration: Activates an SSO signup whose provider skips email verification.
 """
 import logging
 
-from crum import get_current_user
+from crum import get_current_request, get_current_user
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -33,6 +34,7 @@ from openedx_events.learning.data import CertificateData, CourseData, UserData, 
 from eox_nelp.edxapp_wrapper.contentstore import CourseAboutSearchIndexer
 from eox_nelp.edxapp_wrapper.modulestore import SignalHandler
 from eox_nelp.edxapp_wrapper.site_configuration import configuration_helpers
+from eox_nelp.edxapp_wrapper.third_party_auth import Registry, tpa_pipeline
 from eox_nelp.external_certificates.tasks import create_external_certificate
 from eox_nelp.notifications.tasks import create_course_notifications as create_course_notifications_task
 from eox_nelp.payment_notifications.models import PaymentNotification
@@ -619,4 +621,43 @@ def receive_course_created_for_modes(course, **kwargs):  # pylint: disable=unuse
     create_course_mode.apply_async(
         args=[str(course.course_key), default_mode_slug],
         countdown=5,
+    )
+
+
+def activate_trusted_sso_registration(user, registration, **kwargs):  # pylint: disable=unused-argument
+    """Activate an account registered through a provider trusted to skip email verification.
+
+    Upstream (`register._skip_activation_email`) skips the activation email only when
+    the email asserted by the provider equals the account email. The national SSO
+    asserts no email at all, so every signup through it stayed inactive although its
+    provider has `skip_email_verification` on. This receiver applies that setting for
+    the case upstream leaves out: a trusted provider that asserted no email.
+
+    A provider that did assert an email keeps upstream behaviour, so a learner who
+    changed it on the registration form still has to confirm the new address.
+
+    Args:
+        user <User>: the account just created by the registration view.
+        registration <Registration>: its activation record.
+    """
+    if user.is_active:
+        return
+
+    request = get_current_request()
+    if request is None or not tpa_pipeline.running(request):
+        return
+
+    running_pipeline = tpa_pipeline.get(request)
+    provider = Registry.get_from_pipeline(running_pipeline)
+    if not provider or not provider.skip_email_verification:
+        return
+
+    if running_pipeline.get("kwargs", {}).get("details", {}).get("email"):
+        return
+
+    registration.activate()
+    LOGGER.info(
+        "Activated user %s registered through trusted provider %s that asserted no email.",
+        user.id,
+        provider.provider_id,
     )

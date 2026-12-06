@@ -129,6 +129,11 @@ class EoxNelpConfig(AppConfig):
                         'dispatch_uid': 'lti_ags_score_completion_receiver',
                         'sender_path': 'lti_consumer.models.LtiAgsScore',
                     },
+                    {
+                        'receiver_func_name': 'activate_trusted_sso_registration',
+                        'signal_path': 'openedx.core.djangoapps.user_authn.views.register.REGISTER_USER',
+                        'dispatch_uid': 'activate_trusted_sso_registration_receiver',
+                    },
                 ],
             },
         },
