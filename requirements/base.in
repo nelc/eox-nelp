@@ -29,5 +29,5 @@ social-auth-app-django
 tincan
 xmltodict==0.13.0
 git+ssh://git@github.com/nelc/nelp-custom-registration-fields.git@main
-git+ssh://git@github.com/nelc/external-api-clients.git@v1.0.0
+git+ssh://git@github.com/nelc/external-api-clients.git@v1.2.0
 git+ssh://git@github.com/nelc/sqs-event-publisher.git@v0.1.0

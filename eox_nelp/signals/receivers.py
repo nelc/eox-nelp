@@ -8,6 +8,7 @@ Functions:
     create_course_notifications: this will create upcoming notifications based on the sub-section due dates.
     certificate_publisher: Publish the user certificate data to the NELC certificates service.
     certificate_ready_email_publisher: Queue the "your certificate is ready" e-mail for opted-in tenants.
+    moe_training_record_publisher: Queue the MOE training record push for opted-in tenants.
     include_tracker_context: Append tracker context to async task data.
     update_async_tracker_context: Update tracker context based on the task data.
     emit_subsection_attempt_event: Emits an event when a graded subsection has been attempted.
@@ -205,6 +206,34 @@ def certificate_ready_email_publisher(certificate, **kwargs):  # pylint: disable
 
     transaction.on_commit(
         lambda: send_certificate_ready_email.delay(user_id=certificate.user.id, course_id=str(course_key))
+    )
+
+
+def moe_training_record_publisher(certificate, **kwargs):  # pylint: disable=unused-argument
+    """Receiver of CERTIFICATE_CREATED that queues the MOE training record push.
+
+    Same gating as `certificate_ready_email_publisher`: only `downloadable` counts (the event
+    fires on every save of a passing certificate; the delivery ledger makes repeats harmless),
+    the tenant key `MOE_TRAINING_RECORDS_ENABLED` must be exactly `true` for the course's org,
+    and the task is queued after the surrounding transaction commits.
+
+    Args:
+        certificate<CertificateData>: Certificate data of the openedx-events CERTIFICATE_CREATED signal.
+    """
+    if certificate.current_status != "downloadable":
+        return
+
+    course_key = certificate.course.course_key
+    enabled = configuration_helpers.get_value_for_org(course_key.org, "MOE_TRAINING_RECORDS_ENABLED", False)
+
+    if enabled is not True:
+        return
+
+    # Imported here: this module is also loaded by Studio, which lacks the LMS apps the task uses.
+    from eox_nelp.moe.tasks import push_moe_training_record  # pylint: disable=import-outside-toplevel
+
+    transaction.on_commit(
+        lambda: push_moe_training_record.delay(user_id=certificate.user.id, course_id=str(course_key))
     )
 
 

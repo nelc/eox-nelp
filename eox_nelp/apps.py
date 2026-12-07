@@ -63,6 +63,11 @@ class EoxNelpConfig(AppConfig):
                         'dispatch_uid': 'certificate_ready_email_receiver',
                     },
                     {
+                        'receiver_func_name': 'moe_training_record_publisher',
+                        'signal_path': 'openedx_events.learning.signals.CERTIFICATE_CREATED',
+                        'dispatch_uid': 'moe_training_record_receiver',
+                    },
+                    {
                         'receiver_func_name': 'enrollment_publisher',
                         'signal_path': 'django.db.models.signals.post_save',
                         'dispatch_uid': 'enrollment_publisher_receiver',

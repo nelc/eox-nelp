@@ -213,7 +213,7 @@ event-tracking==4.0.2
     #   edx-proctoring
 exceptiongroup==1.3.1
     # via celery
-external-api-clients @ git+ssh://git@github.com/nelc/external-api-clients.git@v1.0.0
+external-api-clients @ git+ssh://git@github.com/nelc/external-api-clients.git@v1.2.0
     # via -r requirements/base.in
 fastavro==1.12.2
     # via openedx-events
