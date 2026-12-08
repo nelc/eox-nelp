@@ -46,6 +46,9 @@ Functions:
         Adds `end` to edx-search's Meilisearch filterable attributes of the course_info index, so
         `create_indexes()` makes it filterable.
 
+    register_moe_training_tasks:
+        Imports the MOE training record Celery task so the LMS workers register it.
+
     patch_form_fields_getattr:
         Dynamically patches the `form_fields` module to include a custom `__getattr__`
         method, enabling runtime generation of field handlers based on configuration.
@@ -89,6 +92,7 @@ def run_lms_init_pipeline():
     take_over_course_discovery_route()
     make_course_end_filterable()
     register_learner_email_tasks()
+    register_moe_training_tasks()
     patch_scorm_get_file_path()
     patch_profile_image_throttle()
 
@@ -101,6 +105,16 @@ def register_learner_email_tasks():
     workers then reject `send_certificate_ready_email` as an unregistered task.
     """
     import eox_nelp.learner_emails.tasks  # noqa: F401  pylint: disable=import-outside-toplevel,unused-import
+
+
+def register_moe_training_tasks():
+    """Load the MOE training record Celery task in the LMS so its workers register it.
+
+    Same reason as `register_learner_email_tasks`: the task lives in `eox_nelp.moe.tasks`, which
+    Celery does not auto-discover, and its receiver imports it lazily (Studio must not load it), so
+    the workers rejected `push_moe_training_record` as an unregistered task.
+    """
+    import eox_nelp.moe.tasks  # noqa: F401  pylint: disable=import-outside-toplevel,unused-import
 
 
 def run_cms_init_pipeline():

@@ -1,7 +1,10 @@
 """Build the training record body pushed to the MOE training records API.
 
 The values come from the course overview, the course's `program_metadata_v1`, the
-learner's national ID and the certificate. A record missing any of them is not sent:
+learner's national ID, the learner's enrollment and the certificate. The dates are the
+learner's own: `date_start` is the day the learner enrolled in the course and `date_end`
+the day the certificate was issued (the same value as `completion_date`); the course's
+start and end dates are not used. A record missing any of them is not sent:
 MOE keeps one record per (national ID, program name) and has no delete, so an
 incomplete record cannot be fixed later.
 
@@ -14,6 +17,7 @@ Functions:
 import logging
 
 from eox_nelp.edxapp_wrapper.enrollment_api import get_course_overview
+from eox_nelp.edxapp_wrapper.student import CourseEnrollment
 from eox_nelp.programs.api.v1.constants import TYPES_OF_ACTIVITY_MAPPING
 from eox_nelp.programs.api.v1.utils import convert_to_isoformat, get_program_metadata, hms_to_int
 from eox_nelp.utils import is_valid_national_id, normalize_national_id
@@ -87,8 +91,6 @@ def _course_values(course_key, course_cache):
     values = {
         "program_name": getattr(overview, "display_name", None),
         "program_code": metadata.get("program_code"),
-        "date_start": _date(getattr(overview, "start", None)),
-        "date_end": _date(getattr(overview, "end", None)),
         "type_of_activity": _activity_label(metadata.get("type_of_activity")),
         # A zero-hour duration (e.g. "0:20" rounds to 0) is not a usable value.
         "duration": hms_to_int(getattr(overview, "effort", None)) or None,
@@ -102,6 +104,26 @@ def _course_values(course_key, course_cache):
     return values
 
 
+def _learning_dates(user, course_key, certificate):
+    """The learner's (start, end) datetimes of a course, each None when unknown.
+
+    The end is the certificate date. The start is the date the learner enrolled (the
+    enrollment row is used whatever its `is_active`), never later than the end: a learner
+    enrolled again after being certified would otherwise start after finishing. Without an
+    enrollment row there is no start, and the course start is not used in its place.
+    """
+    end = getattr(certificate, "modified_date", None)
+    start = CourseEnrollment.objects.filter(
+        user_id=user.id,
+        course_id=course_key,
+    ).values_list("created", flat=True).first()
+
+    if start and end and start > end:
+        start = end
+
+    return start, end
+
+
 def training_record_or_reason(user, course_key, certificate, course_cache=None):
     """Build the record body, or explain why it cannot be built.
 
@@ -109,7 +131,8 @@ def training_record_or_reason(user, course_key, certificate, course_cache=None):
         user (User): The certified learner.
         course_key (CourseKey): The course.
         certificate (GeneratedCertificate): The learner's downloadable certificate.
-        course_cache (dict): Optional, reuses course-level values across learners.
+        course_cache (dict): Optional, reuses course-level values across learners
+            (the dates are per learner and are read for each one).
 
     Returns:
         tuple: (body, None) when complete, else (None, reason).
@@ -120,14 +143,15 @@ def training_record_or_reason(user, course_key, certificate, course_cache=None):
         return None, "invalid national_id"
 
     course = _course_values(course_key, course_cache)
+    start, end = _learning_dates(user, course_key, certificate)
     values = {
         "emp_type": EMP_TYPE,
         "identity_number": national_id,
         "program_name": course["program_name"],
         "program_code": course["program_code"],
         "training_location": TRAINING_LOCATION,
-        "date_start": course["date_start"],
-        "date_end": course["date_end"],
+        "date_start": _date(start),
+        "date_end": _date(end),
         "trainer_type": TRAINER_TYPE,
         "type_of_activity": course["type_of_activity"],
         "duration": course["duration"],
@@ -135,7 +159,7 @@ def training_record_or_reason(user, course_key, certificate, course_cache=None):
         "mandatory": course["mandatory"],
         "program_approve": course["program_approve"],
         "code": str(course_key),
-        "completion_date": _date(getattr(certificate, "modified_date", None)),
+        "completion_date": _date(end),
     }
     # `mandatory` may legitimately be "0", so only None and "" count as missing.
     missing = [name for name, value in values.items() if value is None or value == ""]

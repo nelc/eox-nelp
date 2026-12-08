@@ -15,7 +15,13 @@ from mock import DEFAULT, patch
 
 from eox_nelp import static as templates
 from eox_nelp.edxapp_wrapper.edxmako import edxmako
-from eox_nelp.init_pipeline import register_learner_email_tasks, run_lms_init_pipeline, set_mako_templates
+from eox_nelp.init_pipeline import (
+    register_learner_email_tasks,
+    register_moe_training_tasks,
+    run_cms_init_pipeline,
+    run_lms_init_pipeline,
+    set_mako_templates,
+)
 
 
 class InitPipelineImportTestCase(TestCase):
@@ -87,6 +93,7 @@ class RunInitPipelineTestCase(TestCase):
         take_over_course_discovery_route=DEFAULT,
         make_course_end_filterable=DEFAULT,
         register_learner_email_tasks=DEFAULT,
+        register_moe_training_tasks=DEFAULT,
         patch_scorm_get_file_path=DEFAULT,
         patch_profile_image_throttle=DEFAULT,
     )
@@ -95,12 +102,14 @@ class RunInitPipelineTestCase(TestCase):
 
         Expected behavior:
             - register_learner_email_tasks is called once.
+            - register_moe_training_tasks is called once.
             - patch_profile_image_throttle is called once.
             - the course discovery route takeover and the `end` filterable run once.
         """
         run_lms_init_pipeline()
 
         mocks["register_learner_email_tasks"].assert_called_once()
+        mocks["register_moe_training_tasks"].assert_called_once()
         mocks["patch_profile_image_throttle"].assert_called_once()
         mocks["take_over_course_discovery_route"].assert_called_once()
         mocks["make_course_end_filterable"].assert_called_once()
@@ -123,6 +132,36 @@ class RegisterLearnerEmailTasksTestCase(TestCase):
             "eox_nelp.learner_emails.tasks.send_completion_reminder_email",
         ):
             self.assertIn(name, current_app.tasks)
+
+
+class RegisterMoeTrainingTasksTestCase(TestCase):
+    """Test class for register_moe_training_tasks method."""
+
+    def test_task_is_registered_in_celery(self):
+        """A worker that ran the LMS pipeline knows the MOE training record task by name.
+
+        Expected behavior:
+            - The task name is in the Celery app's task registry.
+        """
+        register_moe_training_tasks()
+
+        self.assertIn("eox_nelp.moe.tasks.push_moe_training_record", current_app.tasks)
+
+    @patch.multiple(
+        "eox_nelp.init_pipeline",
+        disconnect_update_last_login_signal=DEFAULT,
+        patch_scorm_get_file_path=DEFAULT,
+        register_moe_training_tasks=DEFAULT,
+    )
+    def test_cms_pipeline_does_not_load_the_task(self, **mocks):
+        """Studio lacks the LMS apps the task uses, so its pipeline must not import it.
+
+        Expected behavior:
+            - register_moe_training_tasks is not called by the CMS pipeline.
+        """
+        run_cms_init_pipeline()
+
+        mocks["register_moe_training_tasks"].assert_not_called()
 
 
 class SetMakoTemplatesTestCase(TestCase):
