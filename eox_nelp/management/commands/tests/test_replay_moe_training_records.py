@@ -9,16 +9,19 @@ from django.utils import timezone
 from mock import MagicMock, patch
 
 from eox_nelp.moe.models import MOETrainingRecordDelivery
+from eox_nelp.moe.payload import training_record_or_reason
 
 MODULE = "eox_nelp.management.commands.replay_moe_training_records"
+PAYLOAD = "eox_nelp.moe.payload"
 COURSE_ID = "course-v1:MOE+T101+2026"
 
 
-def _certificate(user_id, national_id):
+def _certificate(user_id, national_id, modified_date=None):
     """Certificate stand-in whose user carries an ExtraInfo national ID."""
     return SimpleNamespace(
         user_id=user_id,
         course_id=COURSE_ID,
+        modified_date=modified_date,
         user=SimpleNamespace(id=user_id, extrainfo=SimpleNamespace(national_id=national_id)),
     )
 
@@ -132,6 +135,54 @@ class ReplayMoeTrainingRecordsTestCase(TestCase):
 
         self.assertIn("25 to send", output)
         self.assertIn("... and 5 more", output)
+        task_mock.delay.assert_not_called()
+        helpers_mock.get_value_for_org.assert_not_called()
+
+    def test_dates_come_from_the_learner(self, models_mock, builder_mock, helpers_mock, task_mock):
+        """With the real builder: the enrollment date is the start, the certificate date the end.
+
+        The course has no end date. User 21 enrolled before the certificate, user 22 after it
+        (clamped to the certificate date), user 23 has no enrollment row.
+        """
+        certified = timezone.make_aware(datetime(2026, 11, 25, 9, 15))
+        enrolled = {
+            21: timezone.make_aware(datetime(2026, 11, 10, 8, 30)),
+            22: timezone.make_aware(datetime(2026, 12, 2, 10, 0)),
+            23: None,
+        }
+        self._queryset(models_mock, [
+            _certificate(21, "1000000016", certified),
+            _certificate(22, "1000000024", certified),
+            _certificate(23, "1000000032", certified),
+        ])
+        records = {}
+
+        def build(user, *args):
+            records[user.id] = training_record_or_reason(user, *args)
+            return records[user.id]
+
+        def enrollments(user_id, course_id):  # pylint: disable=unused-argument
+            queryset = MagicMock()
+            queryset.values_list.return_value.first.return_value = enrolled[user_id]
+            return queryset
+
+        builder_mock.side_effect = build
+        overview = SimpleNamespace(display_name="Digital Teaching", start=None, end=None, effort="12:40")
+        metadata = {"program_code": "P-77", "type_of_activity": 155, "mandatory": "0", "program_approve": "1"}
+
+        with patch(f"{PAYLOAD}.get_course_overview", return_value=overview) as overview_mock, \
+                patch(f"{PAYLOAD}.get_program_metadata", return_value=metadata), \
+                patch(f"{PAYLOAD}.CourseEnrollment") as enrollment_mock:
+            enrollment_mock.objects.filter.side_effect = enrollments
+            output = self._run("--org", "MOE")
+
+        self.assertIn("2 to send", output)
+        self.assertIn("1 skipped: missing date_start", output)
+        self.assertEqual((records[21][0]["date_start"], records[21][0]["date_end"]), ("2026-11-10", "2026-11-25"))
+        self.assertEqual((records[22][0]["date_start"], records[22][0]["date_end"]), ("2026-11-25", "2026-11-25"))
+        self.assertEqual(records[23], (None, "missing date_start"))
+        overview_mock.assert_called_once()
+        self.assertEqual(enrollment_mock.objects.filter.call_count, 3)
         task_mock.delay.assert_not_called()
         helpers_mock.get_value_for_org.assert_not_called()
 

@@ -22,17 +22,18 @@ def _user(national_id=NATIONAL_ID):
 
 
 def _overview(**overrides):
-    """Course overview stand-in."""
+    """Course overview stand-in: the course starts before the learner enrolls and never ends."""
     values = {
         "display_name": "Digital Teaching",
         "start": datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc),
-        "end": datetime(2026, 12, 31, 20, 0, tzinfo=timezone.utc),
+        "end": None,
         "effort": "12:40",
     }
     values.update(overrides)
     return SimpleNamespace(**values)
 
 
+ENROLLED = datetime(2026, 11, 10, 8, 30, tzinfo=timezone.utc)
 CERTIFICATE = SimpleNamespace(modified_date=datetime(2026, 11, 25, 9, 15, tzinfo=timezone.utc))
 
 
@@ -41,6 +42,17 @@ CERTIFICATE = SimpleNamespace(modified_date=datetime(2026, 11, 25, 9, 15, tzinfo
 @patch(f"{MODULE}.get_course_overview")
 class TrainingRecordTestCase(unittest.TestCase):
     """The body carries the owner's fixed values and the course/learner values, or is not built."""
+
+    def setUp(self):
+        """The learner enrolled on ENROLLED, unless a test says otherwise."""
+        patcher = patch(f"{MODULE}.CourseEnrollment")
+        self.enrollment_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        self._set_enrolled(ENROLLED)
+
+    def _set_enrolled(self, created):
+        """Make the enrollment lookup answer `created` (None: no enrollment row)."""
+        self.enrollment_mock.objects.filter.return_value.values_list.return_value.first.return_value = created
 
     def _build(self, overview_mock, metadata_mock, user=None, overview=None, metadata=None):
         overview_mock.return_value = overview or _overview()
@@ -58,8 +70,8 @@ class TrainingRecordTestCase(unittest.TestCase):
             "program_name": "Digital Teaching",
             "program_code": "P-77",
             "training_location": "FutureX",
-            "date_start": "2026-11-01",
-            "date_end": "2026-12-31",
+            "date_start": "2026-11-10",
+            "date_end": "2026-11-25",
             "trainer_type": "10",
             "type_of_activity": "التدريب - التدريب الإلكتروني",
             "duration": 13,
@@ -70,6 +82,47 @@ class TrainingRecordTestCase(unittest.TestCase):
             "completion_date": "2026-11-25",
         })
         metadata_mock.assert_called_once_with(COURSE_ID)
+
+    def test_dates_are_the_learners_not_the_courses(self, overview_mock, metadata_mock):
+        """date_start is the enrollment date and date_end the certificate date, whatever the course dates."""
+        record, _ = self._build(overview_mock, metadata_mock, overview=_overview(
+            start=datetime(2020, 1, 1, tzinfo=timezone.utc),
+            end=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        ))
+
+        self.assertEqual(record["date_start"], "2026-11-10")
+        self.assertEqual(record["date_end"], "2026-11-25")
+        self.assertEqual(record["date_end"], record["completion_date"])
+        self.enrollment_mock.objects.filter.assert_called_once_with(
+            user_id=7, course_id=CourseKey.from_string(COURSE_ID),
+        )
+        self.enrollment_mock.objects.filter.return_value.values_list.assert_called_once_with("created", flat=True)
+
+    def test_course_without_dates_is_sent(self, overview_mock, metadata_mock):
+        """A course with no start and no end date still sends: the dates are the learner's."""
+        record, reason = self._build(overview_mock, metadata_mock, overview=_overview(start=None, end=None))
+
+        self.assertIsNone(reason)
+        self.assertEqual((record["date_start"], record["date_end"]), ("2026-11-10", "2026-11-25"))
+
+    def test_no_enrollment(self, overview_mock, metadata_mock):
+        """No enrollment row -> no date_start, and the course start is not used in its place."""
+        self._set_enrolled(None)
+
+        record, reason = self._build(overview_mock, metadata_mock)
+
+        self.assertIsNone(record)
+        self.assertEqual(reason, "missing date_start")
+
+    def test_enrollment_after_certificate_is_clamped(self, overview_mock, metadata_mock):
+        """A learner enrolled (again) after the certificate date starts on the certificate date."""
+        self._set_enrolled(datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc))
+
+        record, reason = self._build(overview_mock, metadata_mock)
+
+        self.assertIsNone(reason)
+        self.assertEqual(record["date_start"], "2026-11-25")
+        self.assertEqual(record["date_end"], "2026-11-25")
 
     def test_camel_case_is_one_switch(self, overview_mock, metadata_mock):
         """Flipping PAYLOAD_KEY_STYLE renames every key to MOE's camelCase, values unchanged."""
@@ -109,8 +162,6 @@ class TrainingRecordTestCase(unittest.TestCase):
         ({"effort": None}, {}, "missing duration"),
         ({"effort": "0:20"}, {}, "missing duration"),
         ({"effort": "about a week"}, {}, "missing duration"),
-        ({"end": None}, {}, "missing date_end"),
-        ({"start": None}, {}, "missing date_start"),
         ({"display_name": ""}, {}, "missing program_name"),
         ({}, {"program_code": ""}, "missing program_code"),
         ({}, {"type_of_activity": 999}, "missing type_of_activity"),
@@ -151,10 +202,12 @@ class TrainingRecordTestCase(unittest.TestCase):
         record, reason = training_record_or_reason(_user(), CourseKey.from_string(COURSE_ID), CERTIFICATE)
 
         self.assertIsNone(record)
-        self.assertTrue(reason.startswith("missing program_name,program_code,date_start"))
+        self.assertEqual(
+            reason, "missing program_name,program_code,type_of_activity,duration,mandatory,program_approve",
+        )
 
     def test_no_certificate_date(self, overview_mock, metadata_mock):
-        """A certificate without a date is skipped."""
+        """A certificate without a date has no end of learning and is skipped."""
         overview_mock.return_value = _overview()
         metadata_mock.return_value = METADATA
 
@@ -163,10 +216,10 @@ class TrainingRecordTestCase(unittest.TestCase):
         )
 
         self.assertIsNone(record)
-        self.assertEqual(reason, "missing completion_date")
+        self.assertEqual(reason, "missing date_end,completion_date")
 
     def test_course_cache_reads_course_once(self, overview_mock, metadata_mock):
-        """With a cache, course values are read once for many learners."""
+        """With a cache, course values are read once for many learners; the enrollment is read per learner."""
         overview_mock.return_value = _overview()
         metadata_mock.return_value = METADATA
         cache = {}
@@ -176,6 +229,7 @@ class TrainingRecordTestCase(unittest.TestCase):
 
         overview_mock.assert_called_once()
         metadata_mock.assert_called_once()
+        self.assertEqual(self.enrollment_mock.objects.filter.call_count, 3)
 
     def test_build_logs_one_line_on_skip(self, overview_mock, metadata_mock):
         """build_training_record returns None and logs course, user id and reason, never the ID."""

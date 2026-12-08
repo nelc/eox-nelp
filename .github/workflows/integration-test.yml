@@ -23,7 +23,7 @@ jobs:
           tutor_version: ${{ matrix.tutor_version }}
           app_name: 'eox-nelp'
           inline_tutor_plugins_folder: 'eox_nelp/tutor_plugins'
-          openedx_private_requirements: "git@github.com:nelc/nelp-custom-registration-fields.git@main git@github.com:nelc/external-api-clients.git@v1.0.0 git@github.com:nelc/sqs-event-publisher.git@v0.1.0"
+          openedx_private_requirements: "git@github.com:nelc/nelp-custom-registration-fields.git@main git@github.com:nelc/external-api-clients.git@v1.2.0 git@github.com:nelc/sqs-event-publisher.git@v0.1.0"
           openedx_imports_test_file_path: 'eox_nelp/edxapp_wrapper/tests/integration/test_backends.py'
           openedx_extra_pip_requirements: "edx-event-routing-backends==v9.3.2"
           ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -48,7 +48,7 @@ jobs:
           tutor_version: ${{ matrix.tutor_version }}
           app_name: 'eox-nelp'
           inline_tutor_plugins_folder: 'eox_nelp/tutor_plugins'
-          openedx_private_requirements: "git@github.com:nelc/nelp-custom-registration-fields.git@main git@github.com:nelc/external-api-clients.git@v1.0.0 git@github.com:nelc/sqs-event-publisher.git@v0.1.0"
+          openedx_private_requirements: "git@github.com:nelc/nelp-custom-registration-fields.git@main git@github.com:nelc/external-api-clients.git@v1.2.0 git@github.com:nelc/sqs-event-publisher.git@v0.1.0"
           openedx_imports_test_file_path: 'eox_nelp/edxapp_wrapper/tests/integration/test_backends.py'
           openedx_extra_pip_requirements: "edx-event-routing-backends==v9.3.2"
           ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY }}
